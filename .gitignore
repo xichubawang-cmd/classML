@@ -216,3 +216,19 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# Project data and outputs
+data/
+dataset/
+cache/
+outputs/
+models/
+
+*.csv
+*.parquet
+*.pkl
+*.joblib
+*.npy
+*.npz
+*.pt
+*.pth
+*.ckpt
