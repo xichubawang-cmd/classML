@@ -41,6 +41,6 @@ class MeowEngine(object):
 
 
 if __name__ == "__main__":
-    engine = MeowEngine(h5dir="<data_dir_path>", cacheDir=None)
-    engine.fit(20230601, 20231130)
-    engine.eval(20231201, 20231229)
+    engine = MeowEngine(h5dir="G:\claude-code-workspace\MLall\data", cacheDir=None)
+    engine.fit(20230601, 20230605)
+    engine.eval(20230606, 20230607)
