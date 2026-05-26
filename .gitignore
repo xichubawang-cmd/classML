@@ -222,6 +222,7 @@ dataset/
 cache/
 outputs/
 models/
+rubbish/
 
 *.csv
 *.parquet

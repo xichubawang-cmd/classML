@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from copy import deepcopy
 from typing import Sequence
 
 import numpy as np
@@ -54,8 +55,20 @@ class LightGBMRegressor:
         self.feature_names: list[str] = []
 
     def fit(self, x: np.ndarray, y: np.ndarray, feature_names: Sequence[str] | None = None) -> None:
-        self.model.fit(x, y)
         self.feature_names = list(feature_names or [])
+        try:
+            self.model.fit(x, y)
+        except Exception as exc:
+            if self.params.get("device_type") != "gpu":
+                raise
+            fallback_params = deepcopy(self.params)
+            fallback_params.pop("device_type", None)
+            fallback_params.pop("gpu_use_dp", None)
+            fallback_params.pop("max_bin", None)
+            fallback_params["verbosity"] = -1
+            log.yellow(f"LightGBM GPU fit failed, fallback to CPU: {exc}")
+            self.model = lgb.LGBMRegressor(**fallback_params)
+            self.model.fit(x, y)
         log.inf("Done fitting LightGBM")
 
     def predict(self, x: np.ndarray) -> np.ndarray:
