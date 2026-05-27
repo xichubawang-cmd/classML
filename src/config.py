@@ -6,6 +6,44 @@ from pathlib import Path
 from typing import Sequence
 
 
+def _default_stage2_raw_passthrough_cols() -> tuple[str, ...]:
+    size_level_cols = tuple(
+        f"{prefix}{level}"
+        for prefix in ("bsize", "asize")
+        for level in range(5, 20)
+    )
+    return (
+        "midpx",
+        "bid0",
+        "ask0",
+        "bid4",
+        "ask4",
+        "bid9",
+        "ask9",
+        "bid19",
+        "ask19",
+        "bsize0_4",
+        "asize0_4",
+        "bsize5_9",
+        "asize5_9",
+        "bsize10_19",
+        "asize10_19",
+        "tradeBuyQty",
+        "tradeBuyTurnover",
+        "tradeSellQty",
+        "tradeSellTurnover",
+        "tradeBuyHigh",
+        "tradeBuyLow",
+        "tradeSellHigh",
+        "tradeSellLow",
+        "addBuyTurnover",
+        "addSellTurnover",
+        "cxlBuyTurnover",
+        "cxlSellTurnover",
+        *size_level_cols,
+    )
+
+
 @dataclass
 class PipelineConfig:
     mode: str = "quick"
@@ -51,6 +89,7 @@ class PipelineConfig:
     experiment_path: Path = field(default_factory=Path)
     docs_path: Path = field(default_factory=Path)
     feature_cache_dir: Path = field(default_factory=Path)
+    stage2_raw_passthrough_cols: Sequence[str] = field(default_factory=_default_stage2_raw_passthrough_cols)
 
     def selected_lgbm_params(self) -> dict:
         if self.mode == "full":

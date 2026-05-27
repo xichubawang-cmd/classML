@@ -25,11 +25,11 @@ class FeatureEngineer:
     rolling_windows: Sequence[int]
     ewm_spans: Sequence[int]
     cross_section_cols: Sequence[str]
+    passthrough_cols: Sequence[str] = ()
     skipped_features: list[str] = field(default_factory=list)
 
-    @staticmethod
-    def required_raw_columns() -> list[str]:
-        return [
+    def required_raw_columns(self) -> list[str]:
+        base_cols = [
             "symbol",
             "interval",
             "fret12",
@@ -73,6 +73,11 @@ class FeatureEngineer:
             "cxlSellQty",
             "cxlSellTurnover",
         ]
+        ordered_cols = list(base_cols)
+        for col in self.passthrough_cols:
+            if col not in ordered_cols:
+                ordered_cols.append(col)
+        return ordered_cols
 
     def _add_if_possible(
         self,
@@ -349,10 +354,14 @@ class FeatureEngineer:
             self._add_if_possible(feature_map, feature_cols, "pressure_per_depth", safe_div(df["upward_order_pressure"], np.log1p(df["depth_5"])))
 
         # Final clean-up
+        passthrough_df = pd.DataFrame(index=df.index)
+        for col in self.passthrough_cols:
+            if col in df.columns and col not in META_COLS and col != TARGET_COL and col not in feature_cols:
+                passthrough_df[col] = df[col]
         meta_df = df[META_COLS + [TARGET_COL]].copy()
         feature_df = pd.DataFrame({col: feature_map[col] for col in feature_cols}, index=df.index)
         feature_df = feature_df.replace([np.inf, -np.inf], np.nan).fillna(0.0).astype(np.float32)
-        out = pd.concat([meta_df, feature_df], axis=1)
+        out = pd.concat([meta_df, passthrough_df, feature_df], axis=1)
         if TARGET_COL in out.columns:
             out[TARGET_COL] = pd.to_numeric(out[TARGET_COL], errors="coerce")
         out = out.dropna(subset=[TARGET_COL]).reset_index(drop=True)

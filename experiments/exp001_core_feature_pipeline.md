@@ -1,9 +1,9 @@
 # Exp 001 - Core Feature Pipeline
 
 ## Run Summary
-- run_mode: full-lite
-- total_seconds: 640.0860209999992
-- peak_rss_mb: 2913.5
+- run_mode: quick
+- total_seconds: 115.76841339998646
+- peak_rss_mb: 858.60546875
 - data_dir: G:\claude-code-workspace\MLall\data
 
 ## Config
@@ -14,18 +14,18 @@
 
 ## LGBM Params
 ```python
-{'objective': 'regression', 'n_estimators': 500, 'learning_rate': 0.05, 'num_leaves': 63, 'max_depth': -1, 'min_child_samples': 120, 'subsample': 0.8, 'subsample_freq': 1, 'colsample_bytree': 0.8, 'reg_alpha': 0.1, 'reg_lambda': 0.2, 'random_state': 42, 'n_jobs': -1, 'verbosity': -1, 'device_type': 'cpu'}
+{'objective': 'regression', 'n_estimators': 250, 'learning_rate': 0.08, 'num_leaves': 31, 'max_depth': -1, 'min_child_samples': 80, 'subsample': 0.8, 'subsample_freq': 1, 'colsample_bytree': 0.8, 'reg_alpha': 0.05, 'reg_lambda': 0.05, 'random_state': 42, 'n_jobs': -1, 'verbosity': -1, 'device_type': 'cpu'}
 ```
 
 ## Time Split
-- Train: 20230601 ~ 20230630
-- Valid: 20230703 ~ 20230714
-- Local Test: 20230717 ~ 20230731
+- Train: 20230601 ~ 20230605
+- Valid: 20230606 ~ 20230607
+- Local Test: 20230608 ~ 20230609
 
 ## Dates Used
-- train_dates: [20230601, 20230602, 20230605, 20230606, 20230607] ... total=20
-- valid_dates: [20230703, 20230704, 20230705, 20230706, 20230707] ... total=10
-- test_dates: [20230717, 20230718, 20230719, 20230720, 20230721] ... total=11
+- train_dates: [20230601, 20230602, 20230605] ... total=3
+- valid_dates: [20230606, 20230607] ... total=2
+- test_dates: [20230608, 20230609] ... total=2
 
 ## Feature Count
 - train feature columns: 195
@@ -33,58 +33,58 @@
 - test feature columns: 195
 
 ## Split Runtime / Memory
-- train_feature_seconds: 219.81889850000152
-- valid_feature_seconds: 116.57305400000041
-- test_feature_seconds: 125.39358870000069
-- train_rss_mb_after_features: 1113.8359375
-- valid_rss_mb_after_features: 2260.71875
-- test_rss_mb_after_features: 2913.5
+- train_feature_seconds: 33.64235080000071
+- valid_feature_seconds: 31.566409500010195
+- test_feature_seconds: 27.54740579999634
+- train_rss_mb_after_features: 236.0625
+- valid_rss_mb_after_features: 494.5546875
+- test_rss_mb_after_features: 446.78515625
 
 ## Valid Metrics
 | model | Pearson Corr | R2 | MSE |
 |---|---:|---:|---:|
-| ridge | 0.065240 | 0.000984 | 0.000036 |
-| lgbm | 0.051121 | -0.011743 | 0.000036 |
-| ensemble | 0.056510 | -0.005969 | 0.000036 |
+| ridge | 0.137815 | -0.002191 | 0.000039 |
+| lgbm | 0.108576 | -0.030862 | 0.000040 |
+| ensemble | 0.119093 | -0.017587 | 0.000040 |
 
 ## Local Test Metrics
 | model | Pearson Corr | R2 | MSE |
 |---|---:|---:|---:|
-| ridge | 0.043405 | -0.010183 | 0.000026 |
-| lgbm | 0.034095 | -0.019564 | 0.000026 |
-| ensemble | 0.038282 | -0.014029 | 0.000026 |
+| ridge | 0.093348 | -0.004178 | 0.000045 |
+| lgbm | 0.066187 | -0.039249 | 0.000047 |
+| ensemble | 0.074025 | -0.025246 | 0.000046 |
 
 ## Top LightGBM Feature Importance
-- vol_60: 787.000000
-- spread_roll24_std: 585.000000
-- ret_1_ewm24: 549.000000
-- vol_24: 502.000000
-- spread_roll24_mean: 473.000000
-- cs_z_depth_5: 459.000000
-- ret_1_roll24_mean: 448.000000
-- imbalance_5_ewm24: 436.000000
-- cxl_pressure_up_roll24_std: 434.000000
-- add_qty_imb_roll24_std: 419.000000
-- depth_money_5_roll24_std: 393.000000
-- trade_total_turnover_roll24_std: 387.000000
-- spread_roll12_std: 382.000000
-- depth_5_roll24_std: 375.000000
-- trade_total_qty_roll24_std: 366.000000
-- cxl_pressure_up_roll24_mean: 365.000000
-- upward_order_pressure_ewm24: 352.000000
-- depth_5_roll24_mean: 346.000000
-- vol_12: 330.000000
-- depth_money_5_roll12_std: 328.000000
-- depth_money_5_roll24_mean: 314.000000
-- spread_roll12_mean: 308.000000
-- trade_qty_imb_roll24_std: 302.000000
-- imbalance_5_roll24_std: 285.000000
-- ret_60: 284.000000
-- trade_qty_imb_ewm24: 279.000000
-- cxl_pressure_up_roll12_std: 274.000000
-- depth_5_roll12_std: 273.000000
-- ret_1_roll12_mean: 252.000000
-- vol_6: 247.000000
+- spread_roll24_std: 189.000000
+- vol_60: 179.000000
+- ret_1_ewm24: 144.000000
+- vol_24: 134.000000
+- spread_roll12_std: 122.000000
+- ret_1_roll24_mean: 107.000000
+- cs_z_depth_5: 104.000000
+- spread_roll24_mean: 102.000000
+- ret_60: 99.000000
+- imbalance_5_roll24_std: 94.000000
+- depth_5_roll24_std: 93.000000
+- imbalance_5_ewm24: 92.000000
+- vol_12: 88.000000
+- trade_total_turnover_roll24_mean: 86.000000
+- depth_money_5_roll24_std: 85.000000
+- depth_money_5_roll24_mean: 84.000000
+- trade_total_turnover_roll24_std: 83.000000
+- add_qty_imb_roll24_std: 82.000000
+- depth_5_roll24_mean: 82.000000
+- spread_roll12_mean: 80.000000
+- cxl_pressure_up_roll24_mean: 79.000000
+- upward_order_pressure_ewm24: 77.000000
+- trade_total_turnover_roll24_sum: 76.000000
+- cxl_pressure_up_roll24_std: 75.000000
+- trade_total_qty_roll24_mean: 74.000000
+- log_trade_turnover_roll24_mean: 74.000000
+- depth_5_roll24_sum: 73.000000
+- trade_qty_imb_ewm24: 72.000000
+- cxl_pressure_up_roll12_std: 66.000000
+- depth_5_roll12_mean: 66.000000
 
 ## Skipped Features / Missing Columns
 - none

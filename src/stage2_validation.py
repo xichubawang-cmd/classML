@@ -19,6 +19,8 @@ from .evaluator import compute_metrics
 from .features import FeatureEngineer, TARGET_COL
 from .models import LightGBMRegressor, RidgeRegressor, blend_predictions
 
+STAGE2A_CACHE_VERSION = "stage2a_v2_raw_passthrough"
+
 
 @dataclass
 class SplitResult:
@@ -40,6 +42,7 @@ class Stage2AValidator:
             rolling_windows=self.cfg.rolling_windows,
             ewm_spans=self.cfg.ewm_spans,
             cross_section_cols=self.cfg.cross_section_cols,
+            passthrough_cols=self.cfg.stage2_raw_passthrough_cols,
         )
         self.run_stats: dict[str, object] = {}
         self.failures: list[str] = []
@@ -231,6 +234,7 @@ class Stage2AValidator:
             "valid": self.cache_dir / "valid.pkl",
             "test": self.cache_dir / "test.pkl",
             "feature_cols": self.cache_dir / "feature_cols.json",
+            "meta": self.cache_dir / "cache_meta.json",
         }
 
     def _load_cached_splits(self) -> tuple[dict[str, SplitResult], list[str]] | None:
@@ -240,6 +244,11 @@ class Stage2AValidator:
         if not all(path.exists() for path in paths.values()):
             return None
         try:
+            meta = json.loads(paths["meta"].read_text(encoding="utf-8"))
+            if meta.get("cache_version") != STAGE2A_CACHE_VERSION:
+                return None
+            if meta.get("mode") != self.cfg.mode:
+                return None
             feature_cols = json.loads(paths["feature_cols"].read_text(encoding="utf-8"))
             train_df = pd.read_pickle(paths["train"])
             valid_df = pd.read_pickle(paths["valid"])
@@ -265,6 +274,15 @@ class Stage2AValidator:
         splits["valid"].data.to_pickle(paths["valid"])
         splits["test"].data.to_pickle(paths["test"])
         paths["feature_cols"].write_text(json.dumps(list(feature_cols)), encoding="utf-8")
+        meta = {
+            "stage": "stage2a",
+            "mode": self.cfg.mode,
+            "cache_version": STAGE2A_CACHE_VERSION,
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "feature_count": len(feature_cols),
+            "stage2_raw_passthrough_cols": list(self.cfg.stage2_raw_passthrough_cols),
+        }
+        paths["meta"].write_text(json.dumps(meta, indent=2), encoding="utf-8")
         log.inf(f"Cached features to {self.cache_dir}")
 
     def _feature_groups(self, feature_cols: list[str]) -> dict[str, list[str]]:
