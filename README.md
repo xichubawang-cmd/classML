@@ -62,3 +62,12 @@ python meow.py
 - 路线与版本文档：`docs/roadmap.md`、`docs/versions/v1_core_feature_pipeline.md`。
 - 第一阶段中间记录：`temp_plan/07_copilot_review_round1.md`、`temp_plan/08_full_mode_feasibility.md`。
 - 实验记录：`experiments/exp001_core_feature_pipeline.md`（第一轮）。
+
+## 第二阶段：Feature Validation（Stage‑2A）
+
+- 当前进展：已实现 Stage‑2A 分析脚本（`src/stage2_validation.py`），用于复用已生成的特征表并做模型诊断与敏感性分析。
+- 主要工作：生成 prediction diagnostics、ensemble 权重扫描、LightGBM 参数扫描、Ridge 特征组消融、以及 LightGBM 特征重要性导出。
+- 缓存机制：Stage‑2A 会把一次性生成的特征表写入 `cache/stage2a/<mode>/`（`train.pkl`/`valid.pkl`/`test.pkl`/`feature_cols.json`），后续分析与轻量的 IC/ICIR 检查可复用该缓存而不重算特征。
+- 输出位置：所有 CSV 输出写入 `outputs/`（如 `prediction_diagnostics.csv`、`ensemble_weight_scan.csv`、`lgbm_param_scan.csv`、`feature_group_ablation.csv`、`feature_importance_lgbm_*.csv`），实验记录写入 `experiments/exp002_feature_validation.md`。
+- 运行说明：推荐在包含 `lightgbm` 的环境（例如 `pytorch_env`）下运行，设置环境变量 `MEOW_STAGE=stage2a` 和合适的 `MEOW_MODE`（`quick|full-lite|full`）。
+
