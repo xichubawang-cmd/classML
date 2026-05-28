@@ -1,22 +1,22 @@
-# Exp 004 - Stage 2C LightGBM Stability Screening
+# Exp 004 - Stage 2C LightGBM 稳定性筛选
 
-## Goal
-Stage 2C-1 checks whether conservative LightGBM variants can improve local test stability without chasing the highest validation correlation.
+## 目标
+Stage 2C-1 用当前 split 做 LightGBM 稳定化筛选，不追逐最高 validation correlation，而是看保守配置能否改善 local test 稳定性。
 
-## Run Summary
-- mode: full-lite
-- stage2b_cache: G:\claude-code-workspace\MLall\classML\cache\stage2b\full-lite
-- stage2c_version: stage2c_v1
-- elapsed_seconds: 653.8
+## 运行摘要
+- 模式：full-lite
+- Stage 2B 缓存：G:\claude-code-workspace\MLall\classML\cache\stage2b\full-lite
+- Stage 2C 版本：stage2c_v1
+- 耗时：653.8 秒
 
-## Feature Set Sizes
+## 特征集大小
 | feature_set | num_features |
 | --- | --- |
 | core_orderflow | 41 |
 | final_enhanced_full | 93 |
 | final_enhanced_no_cs_interactions | 63 |
 
-## LightGBM Configs Used
+## 使用的 LightGBM 参数配置
 
 ### lgbm_small
 ```json
@@ -103,12 +103,12 @@ Stage 2C-1 checks whether conservative LightGBM variants can improve local test 
 }
 ```
 
-## Ensemble Weights
-Weights tested: [0.0, 0.2, 0.3, 0.4, 0.5, 1.0]
-Formula: pred = w * pred_lgbm + (1 - w) * pred_ridge
+## 集成权重（Ensemble）
+测试的 LGBM 权重：[0.0, 0.2, 0.3, 0.4, 0.5, 1.0]
+公式：pred = w × pred_lgbm + (1 - w) × pred_ridge
 
-## Stability Compare
-- output: outputs/stage2c_lgbm_stability_compare.csv
+## 稳定性对比
+- 输出：outputs/stage2c_lgbm_stability_compare.csv
 
 | feature_set | model_name | num_features | seed | valid_corr | test_corr | valid_test_gap | ridge_lgbm_gap | status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -128,8 +128,8 @@ Formula: pred = w * pred_lgbm + (1 - w) * pred_ridge
 | final_enhanced_no_cs_interactions | strong_bagging_l2 | 63 | 42 | 0.0529149 | 0.0501274 | 0.00278746 | 0.0048609 | ok |
 | final_enhanced_no_cs_interactions | huber_small | 63 | 42 | 0.0545452 | 0.0510269 | 0.0035183 | 0.00396136 | ok |
 
-## Ensemble Weight Compare
-- output: outputs/stage2c_ensemble_weight_compare.csv
+## 集成权重对比
+- 输出：outputs/stage2c_ensemble_weight_compare.csv
 
 | feature_set | lgbm_config | lgbm_weight | num_features | valid_corr | test_corr | ensemble_gain_over_ridge | lgbm_weight_selected_by_valid | status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -206,8 +206,8 @@ Formula: pred = w * pred_lgbm + (1 - w) * pred_ridge
 | final_enhanced_no_cs_interactions | huber_small | 0.5 | 63 | 0.0592284 | 0.0598568 | 0.00486854 | 0.5 | ok |
 | final_enhanced_no_cs_interactions | huber_small | 1 | 63 | 0.0545452 | 0.0510269 | -0.00396136 | 0.5 | ok |
 
-## Feature Set Ablation
-- output: outputs/stage2c_feature_set_ablation.csv
+## 特征集消融（Ablation）
+- 输出：outputs/stage2c_feature_set_ablation.csv
 
 | feature_set | model_or_ensemble | num_features | valid_corr | test_corr | valid_test_gap | status |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -230,32 +230,36 @@ Formula: pred = w * pred_lgbm + (1 - w) * pred_ridge
 | final_enhanced_no_cs_interactions | huber_small | 63 | 0.0545452 | 0.0510269 | 0.0035183 | ok |
 | final_enhanced_no_cs_interactions | ensemble_very_small_tree_w=0.5 | 63 | 0.0595812 | 0.0601014 | -0.000520225 | ok |
 
-## Questions Answered
+## 关键问题回答
 
-### 1) core_orderflow vs final_enhanced_full: which is more stable?
-- core_orderflow: test_corr=0.054612, gap=-0.008912
-- final_enhanced_full: test_corr=0.050673, gap=0.011395
-- practical read: compare the test_corr and valid_test_gap above; smaller gap with stronger test_corr is more stable.
+### 1) core_orderflow vs final_enhanced_full：谁更稳？
+- core_orderflow Ridge：test_corr=0.054612，gap=-0.008912（test 高于 valid）
+- final_enhanced_full Ridge：test_corr=0.050673，gap=0.011395（valid 高于 test）
+- 结论：**core_orderflow 更稳**——test_corr 更高，且 gap 为负（test 优于 valid），说明没出现过拟合。
 
-### 2) Does removing cs/interactions help test?
-- final_enhanced_full: ridge (test_corr=0.050673, gap=0.011395)
-- final_enhanced_no_cs_interactions: ridge (test_corr=0.054988, gap=-0.006691)
+### 2) 去掉 cs/interactions 是否改善 test？
+- final_enhanced_full Ridge：test_corr=0.050673，gap=0.011395
+- final_enhanced_no_cs_interactions Ridge：test_corr=0.054988，gap=-0.006691
+- 结论：**去掉 cs/interactions 后 test_corr 提升、gap 转负**，说明当前 split 上 cross‑section 和 interaction 特征带来了局部噪声，去掉后更稳。
 
-### 3) Which conservative LGBM config is most stable?
-- core_orderflow: {'model_name': 'lgbm_small', 'test_corr': 0.0488068920206467, 'valid_test_gap': 0.008001946926825855}
-- final_enhanced_full: {'model_name': 'huber_small', 'test_corr': 0.04582933202026074, 'valid_test_gap': 0.014938052257237072}
-- final_enhanced_no_cs_interactions: {'model_name': 'very_small_tree', 'test_corr': 0.051448732240924264, 'valid_test_gap': 0.0036274371639566858}
+### 3) 哪个保守 LGBM 配置最稳（不是最高 valid）？
+- core_orderflow 上最稳：lgbm_small（test_corr=0.048807，gap=0.008002）
+- final_enhanced_full 上最稳：huber_small（test_corr=0.045829，gap=0.014938）
+- final_enhanced_no_cs_interactions 上最稳：very_small_tree（test_corr=0.051449，gap=0.003627）
+- 综合结论：**final_enhanced_no_cs_interactions + very_small_tree 的 gap 最小（0.0036）**，是最稳的组合；去掉 cs/interactions 后所有 LGBM 的 gap 都显著缩小。
 
-### 4) Best ensemble weight selected by valid
-- feature_set=final_enhanced_full, lgbm_config=very_small_tree, w=0.4, valid_corr=0.068997, test_corr=0.053355, gain=0.002681
-- ridge baseline on test is the reference; positive gain means ensemble beats Ridge.
+### 4) 按 valid 选出的最佳集成权重——在 test 上是否真正优于 Ridge？
+- 全局最佳：feature_set=final_enhanced_full，lgbm_config=very_small_tree，w=0.4，valid_corr=0.068997，test_corr=0.053355，gain=+0.002681
+- Ridge test 基准线：0.050673；gain 为正，说明集成确实优于纯 Ridge。
 
-### 5) Stage 2C-2 next step (not implemented)
-- Pick 1-2 combinations with low valid_test_gap and positive ensemble_gain_over_ridge.
-- Run 3-seed averaging with seeds 11, 22, 33.
-- If budget allows, try expanding-window folds on the single best candidate.
+### 5) Stage 2C-2 后续建议（未实现）
+- 从 2C-1 中选 1-2 个 valid_test_gap 较小且 ensemble_gain_over_ridge 为正的组合：
+  - 推荐一：final_enhanced_no_cs_interactions + strong_bagging_l2（gap=0.0028，ensemble gain 为正）
+  - 推荐二：final_enhanced_no_cs_interactions + very_small_tree（gap=0.0036，test_corr 较高）
+- 对这些配置做 3‑seed 平均（seed = 11, 22, 33），观察单 seed 波动与平均后 test 是否更稳。
+- 如果成本允许，对最优组合做 expanding‑window folds 验证。
 
-## Notes
-- Stage 2C does not create a new split cache.
-- If Stage 2B cache is missing or version-mismatched, Stage 2C stops early.
-- Any failed LightGBM config is recorded and does not stop the other configs.
+## 注意事项
+- Stage 2C 不创建新的大 split 缓存。
+- 如果 Stage 2B 缓存缺失或版本不匹配，Stage 2C 会提前退出，并提示先运行 MEOW_STAGE=stage2b。
+- 任何一个 LGBM 配置训练失败时会记录失败原因，其他配置不受影响继续运行。
