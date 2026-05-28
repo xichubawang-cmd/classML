@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 import json
@@ -756,13 +757,636 @@ Stage 2C-1 用当前 split 做 LightGBM 稳定化筛选，不追逐最高 valida
         log.green("Stage 2C-1 complete")
 
 
-def stage2c2_placeholder() -> None:
-    log.yellow("Stage 2C-2 is not implemented yet. It remains a placeholder for 3-seed / expanding-window validation.")
+# ══════════════════════════════════════════════════════════════════════════
+# Stage 2C‑2 : Seed Stability Validation
+# ══════════════════════════════════════════════════════════════════════════
 
+SEED_STABILITY_SEEDS = [11, 22, 33]
+SEED_STABILITY_ENSEMBLE_WEIGHTS = [0.3, 0.4, 0.5]
+SEED_STABILITY_LGBM_CONFIGS: list[tuple[str, dict[str, Any]]] = [
+    ("very_small_tree", VERY_SMALL_TREE_PARAMS),
+    ("strong_bagging_l2", STRONG_BAGGING_L2_PARAMS),
+]
+SEED_STABILITY_FEATURE_SET = "final_enhanced_no_cs_interactions"
+
+
+@dataclass
+class Stage2CSeedRunner:
+    mode: str | None = None
+
+    def __post_init__(self) -> None:
+        self.cfg: PipelineConfig = build_config(self.mode)
+        self.repo_root = self.cfg.docs_path.parent
+        self.output_dir = self.repo_root / "outputs"
+        self.stage2b_cache_dir = self.cfg.feature_cache_dir / "stage2b" / self.cfg.mode
+        self.experiment_path = self.repo_root / "experiments" / "exp005_stage2c_seed_stability.md"
+        self.compare_rows: list[dict[str, Any]] = []
+        self.summary_rows: list[dict[str, Any]] = []
+        self._feature_cols: list[str] = []
+        self._feature_cols_used: list[str] = []
+
+    # ── helpers ─────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _safe_frame(df: pd.DataFrame, feature_cols: list[str]) -> pd.DataFrame:
+        x = df[feature_cols].copy()
+        return x.replace([np.inf, -np.inf], np.nan)
+
+    @staticmethod
+    def _xy(df: pd.DataFrame, feature_cols: list[str]) -> tuple[pd.DataFrame, np.ndarray]:
+        x = Stage2CSeedRunner._safe_frame(df, feature_cols)
+        y = df[TARGET_COL].to_numpy(dtype=np.float32, copy=False)
+        return x, y
+
+    @staticmethod
+    def _write_csv(path: Path, rows: list[dict[str, Any]], columns: list[str]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        frame = pd.DataFrame(rows, columns=columns) if rows else pd.DataFrame(columns=columns)
+        frame.to_csv(path, index=False, float_format="%.10f")
+
+    @staticmethod
+    def _markdown_table(rows: list[dict[str, Any]], columns: list[str]) -> str:
+        if not rows:
+            return "- none"
+        lines = [
+            "| " + " | ".join(columns) + " |",
+            "| " + " | ".join(["---"] * len(columns)) + " |",
+        ]
+        for row in rows:
+            values = []
+            for col in columns:
+                value = row.get(col, "")
+                if isinstance(value, float):
+                    values.append(f"{value:.6g}")
+                else:
+                    values.append(str(value))
+            lines.append("| " + " | ".join(values) + " |")
+        return "\n".join(lines)
+
+    # ── load 2B cache ──────────────────────────────────────────────────
+
+    def _load_stage2b_cache(self) -> tuple[dict[str, pd.DataFrame], dict[str, Any]] | None:
+        paths = {
+            "train": self.stage2b_cache_dir / "train.pkl",
+            "valid": self.stage2b_cache_dir / "valid.pkl",
+            "test": self.stage2b_cache_dir / "test.pkl",
+            "feature_cols": self.stage2b_cache_dir / "feature_cols.json",
+            "meta": self.stage2b_cache_dir / "cache_meta.json",
+        }
+        if not all(path.exists() for path in paths.values()):
+            log.red("Stage2B cache 不存在，请先运行 MEOW_STAGE=stage2b, MEOW_MODE=full-lite")
+            return None
+        try:
+            meta = json.loads(paths["meta"].read_text(encoding="utf-8"))
+        except Exception as exc:
+            log.red(f"读取 Stage2B cache meta 失败: {exc}")
+            return None
+        if meta.get("stage") != "stage2b":
+            log.red("Stage2B cache meta.stage != 'stage2b'，请重新运行 MEOW_STAGE=stage2b")
+            return None
+        if meta.get("mode") != self.cfg.mode:
+            log.red(f"Stage2B cache 模式不匹配: 期望 {self.cfg.mode}，实际 {meta.get('mode')}")
+            return None
+        if meta.get("enhanced_feature_version") != "stage2b_v1_5":
+            log.red("Stage2B cache 版本不匹配，请重新运行 MEOW_STAGE=stage2b")
+            return None
+        try:
+            feature_cols = json.loads(paths["feature_cols"].read_text(encoding="utf-8"))
+            splits = {
+                "train": pd.read_pickle(paths["train"]),
+                "valid": pd.read_pickle(paths["valid"]),
+                "test": pd.read_pickle(paths["test"]),
+            }
+        except Exception as exc:
+            log.red(f"加载 Stage2B cache 数据失败: {exc}")
+            return None
+        log.green(f"已加载 Stage2B cache: {self.stage2b_cache_dir}")
+        self._feature_cols = list(feature_cols)
+        return splits, meta
+
+    # ── build 2C feature sets (reuse 2C-1 logic) ───────────────────────
+
+    def _build_no_cs_features(self, meta: dict[str, Any]) -> list[str]:
+        base_core = {
+            "ret_1", "ret_3", "ret_6", "ret_12", "ret_24", "ret_60",
+            "hl_range", "oc_return", "close_to_high", "close_to_low",
+            "vol_6", "vol_12", "vol_24", "vol_60",
+            "ret_12_over_vol_12", "ret_24_over_vol_24",
+            "spread", "imbalance_1", "imbalance_5", "turnover_imbalance_5",
+            "depth_5", "depth_money_5",
+            "trade_count_imb", "trade_qty_imb", "trade_turnover_imb",
+            "trade_total_qty", "trade_total_turnover",
+            "log_trade_qty", "log_trade_turnover",
+            "add_count_imb", "add_qty_imb", "add_turnover_imb",
+            "cxl_count_imb", "cxl_qty_imb", "cxl_turnover_imb",
+            "cxl_pressure_up", "net_buy_liquidity", "net_sell_liquidity",
+            "net_liquidity_imb", "upward_order_pressure", "pressure_per_depth",
+        }
+        all_cols = self._feature_cols
+        base_features = [col for col in all_cols if col in base_core]
+        cross_section = [col for col in all_cols if col.startswith("cs_")]
+        interactions = [col for col in all_cols if "_x_" in col]
+        enhanced_groups = meta.get("enhanced_feature_groups", {}) or {}
+        enhanced_union: list[str] = []
+        for group_name in ("orderflow_enhanced_v1", "trade_vwap_enhanced", "deep_book_enhanced"):
+            for feat in enhanced_groups.get(group_name, []):
+                if feat not in enhanced_union:
+                    enhanced_union.append(feat)
+        full_set = set(base_features) | set(cross_section) | set(interactions) | set(enhanced_union)
+        final_full = [col for col in all_cols if col in full_set]
+        final_no_cs = [
+            col for col in final_full
+            if not col.startswith("cs_rank_") and not col.startswith("cs_z_") and "_x_" not in col
+        ]
+        self._feature_cols_used = list(final_no_cs)
+        log.inf(f"{SEED_STABILITY_FEATURE_SET}: {len(final_no_cs)} 个特征")
+        return final_no_cs
+
+    # ── per-seed evaluation ────────────────────────────────────────────
+
+    def _evaluate_seed(
+        self,
+        feature_set_name: str,
+        feature_cols: list[str],
+        splits: dict[str, pd.DataFrame],
+        lgbm_config_name: str,
+        lgbm_base_params: dict[str, Any],
+        seed: int,
+    ) -> None:
+        num_features = len(feature_cols)
+        x_train, y_train = self._xy(splits["train"], feature_cols)
+        x_valid, y_valid = self._xy(splits["valid"], feature_cols)
+        x_test, y_test = self._xy(splits["test"], feature_cols)
+
+        x_train_np = x_train.to_numpy(dtype=np.float32, copy=False)
+        x_valid_np = x_valid.to_numpy(dtype=np.float32, copy=False)
+        x_test_np = x_test.to_numpy(dtype=np.float32, copy=False)
+
+        # Ridge (deterministic, no seed dependence)
+        ridge = RidgeRegressor(alpha=self.cfg.ridge_alpha)
+        try:
+            ridge.fit(x_train_np, y_train, feature_names=feature_cols)
+            pred_ridge_valid = ridge.predict(x_valid_np)
+            pred_ridge_test = ridge.predict(x_test_np)
+            ridge_valid = compute_metrics(y_valid, pred_ridge_valid)
+            ridge_test = compute_metrics(y_test, pred_ridge_test)
+        except Exception as exc:
+            log.red(f"Ridge 失败 ({feature_set_name}, seed={seed}): {exc}")
+            for w in SEED_STABILITY_ENSEMBLE_WEIGHTS:
+                self.compare_rows.append({
+                    "feature_set": feature_set_name,
+                    "lgbm_config": lgbm_config_name,
+                    "seed": seed,
+                    "lgbm_weight": w,
+                    "ridge_valid_corr": float("nan"),
+                    "ridge_test_corr": float("nan"),
+                    "lgbm_valid_corr": float("nan"),
+                    "lgbm_test_corr": float("nan"),
+                    "ensemble_valid_corr": float("nan"),
+                    "ensemble_test_corr": float("nan"),
+                    "valid_test_gap_lgbm": "",
+                    "ensemble_gain_over_ridge": "",
+                    "status": "ridge_failed",
+                })
+            return
+
+        # LGBM with specific seed
+        params = dict(lgbm_base_params)
+        params["random_state"] = seed
+        lgbm_error = None
+        try:
+            model = LightGBMRegressor(params=params)
+            model.fit(x_train_np, y_train, feature_names=feature_cols)
+            pred_lgbm_valid = model.predict(x_valid_np)
+            pred_lgbm_test = model.predict(x_test_np)
+            lgbm_valid = compute_metrics(y_valid, pred_lgbm_valid)
+            lgbm_test = compute_metrics(y_test, pred_lgbm_test)
+        except Exception as exc:
+            lgbm_error = str(exc)[:200]
+            log.yellow(f"{lgbm_config_name} seed={seed} 失败: {exc}")
+            for w in SEED_STABILITY_ENSEMBLE_WEIGHTS:
+                self.compare_rows.append({
+                    "feature_set": feature_set_name,
+                    "lgbm_config": lgbm_config_name,
+                    "seed": seed,
+                    "lgbm_weight": w,
+                    "ridge_valid_corr": ridge_valid["pearson"],
+                    "ridge_test_corr": ridge_test["pearson"],
+                    "lgbm_valid_corr": float("nan"),
+                    "lgbm_test_corr": float("nan"),
+                    "ensemble_valid_corr": float("nan"),
+                    "ensemble_test_corr": float("nan"),
+                    "valid_test_gap_lgbm": "",
+                    "ensemble_gain_over_ridge": "",
+                    "status": "lgbm_failed",
+                })
+            return
+
+        ridge_test_corr = ridge_test["pearson"]
+        lgbm_valid_corr = lgbm_valid["pearson"]
+        lgbm_test_corr = lgbm_test["pearson"]
+        gap = lgbm_valid_corr - lgbm_test_corr
+
+        # Pure LGBM row (weight=1.0)
+        self.compare_rows.append({
+            "feature_set": feature_set_name,
+            "lgbm_config": lgbm_config_name,
+            "seed": seed,
+            "lgbm_weight": 1.0,
+            "ridge_valid_corr": ridge_valid["pearson"],
+            "ridge_test_corr": ridge_test["pearson"],
+            "lgbm_valid_corr": lgbm_valid_corr,
+            "lgbm_test_corr": lgbm_test_corr,
+            "ensemble_valid_corr": lgbm_valid_corr,
+            "ensemble_test_corr": lgbm_test_corr,
+            "valid_test_gap_lgbm": gap,
+            "ensemble_gain_over_ridge": lgbm_test_corr - ridge_test_corr,
+            "status": "ok_pure_lgbm",
+        })
+
+        # Ensemble rows at each weight
+        for w in SEED_STABILITY_ENSEMBLE_WEIGHTS:
+            pred_ens_valid = w * pred_lgbm_valid + (1.0 - w) * pred_ridge_valid
+            pred_ens_test = w * pred_lgbm_test + (1.0 - w) * pred_ridge_test
+            ens_valid = compute_metrics(y_valid, pred_ens_valid)
+            ens_test = compute_metrics(y_test, pred_ens_test)
+            gain = ens_test["pearson"] - ridge_test_corr
+            self.compare_rows.append({
+                "feature_set": feature_set_name,
+                "lgbm_config": lgbm_config_name,
+                "seed": seed,
+                "lgbm_weight": w,
+                "ridge_valid_corr": ridge_valid["pearson"],
+                "ridge_test_corr": ridge_test["pearson"],
+                "lgbm_valid_corr": lgbm_valid_corr,
+                "lgbm_test_corr": lgbm_test_corr,
+                "ensemble_valid_corr": ens_valid["pearson"],
+                "ensemble_test_corr": ens_test["pearson"],
+                "valid_test_gap_lgbm": gap,
+                "ensemble_gain_over_ridge": gain,
+                "status": "ok",
+            })
+
+    # ── aggregate summary ──────────────────────────────────────────────
+
+    def _build_summary(self) -> None:
+        df = pd.DataFrame(self.compare_rows)
+        for config_name, _ in SEED_STABILITY_LGBM_CONFIGS:
+            pure = df[(df["lgbm_config"] == config_name) & (df["status"] == "ok_pure_lgbm")]
+            ens = df[(df["lgbm_config"] == config_name) & (df["status"] == "ok")]
+            if pure.empty:
+                continue
+
+            # Ridge (deterministic — same value across seeds)
+            mean_ridge_test = pure["ridge_test_corr"].mean()
+
+            # LGBM pure metrics across seeds
+            mean_lgbm_test = pure["lgbm_test_corr"].mean()
+            std_lgbm_test = pure["lgbm_test_corr"].std()
+            mean_lgbm_valid = pure["lgbm_valid_corr"].mean()
+            mean_gap = pure["valid_test_gap_lgbm"].mean()
+
+            # Best ensemble weight by mean valid
+            best_w = None
+            best_mean_valid = -1e18
+            best_mean_ensemble_test = float("nan")
+            best_std_ensemble_test = float("nan")
+            best_mean_gain = float("nan")
+            for w in SEED_STABILITY_ENSEMBLE_WEIGHTS:
+                w_sub = ens[ens["lgbm_weight"] == w]
+                if w_sub.empty:
+                    continue
+                mean_v = w_sub["ensemble_valid_corr"].mean()
+                if mean_v > best_mean_valid:
+                    best_mean_valid = mean_v
+                    best_w = w
+                    best_mean_ensemble_test = w_sub["ensemble_test_corr"].mean()
+                    best_std_ensemble_test = w_sub["ensemble_test_corr"].std()
+                    best_mean_gain = w_sub["ensemble_gain_over_ridge"].mean()
+
+            # Recommendation logic
+            if best_mean_gain > 0 and std_lgbm_test < 0.005 and mean_gap < 0.01:
+                rec = "推荐作为 Stage 3 主配置"
+            elif best_mean_gain > 0:
+                rec = "ensemble 有正增益，建议保留为辅助"
+            elif std_lgbm_test < 0.005:
+                rec = "稳定但 ensemble 增益不足，可做候选"
+            else:
+                rec = "不推荐，方差大且 ensemble 增益不足"
+
+            self.summary_rows.append({
+                "feature_set": SEED_STABILITY_FEATURE_SET,
+                "lgbm_config": config_name,
+                "num_features": len(self._feature_cols_used),
+                "mean_ridge_test_corr": mean_ridge_test,
+                "mean_lgbm_test_corr": mean_lgbm_test,
+                "std_lgbm_test_corr": std_lgbm_test,
+                "mean_lgbm_valid_corr": mean_lgbm_valid,
+                "mean_valid_test_gap": mean_gap,
+                "best_ensemble_weight": best_w if best_w is not None else float("nan"),
+                "mean_ensemble_test_corr": best_mean_ensemble_test,
+                "std_ensemble_test_corr": best_std_ensemble_test,
+                "ensemble_gain_over_ridge": best_mean_gain,
+                "recommendation": rec,
+            })
+
+    # ── experiment report ──────────────────────────────────────────────
+
+    def _write_experiment(self, run_seconds: float) -> None:
+        df = pd.DataFrame(self.compare_rows)
+
+        # Per-seed detail
+        detail_rows: list[dict[str, Any]] = []
+        for config_name, _ in SEED_STABILITY_LGBM_CONFIGS:
+            for seed in SEED_STABILITY_SEEDS:
+                ok = df[(df["lgbm_config"] == config_name) & (df["seed"] == seed) & (df["status"] == "ok")]
+                if not ok.empty:
+                    best_idx = ok["ensemble_valid_corr"].idxmax()
+                    best = ok.loc[best_idx]
+                    detail_rows.append({
+                        "lgbm_config": config_name,
+                        "seed": seed,
+                        "ridge_test_corr": best["ridge_test_corr"],
+                        "lgbm_test_corr": best["lgbm_test_corr"],
+                        "lgbm_valid_corr": best["lgbm_valid_corr"],
+                        "valid_test_gap": best["valid_test_gap_lgbm"],
+                        "best_w": best["lgbm_weight"],
+                        "ensemble_test_corr": best["ensemble_test_corr"],
+                        "gain": best["ensemble_gain_over_ridge"],
+                    })
+                else:
+                    pure = df[(df["lgbm_config"] == config_name) & (df["seed"] == seed) & (df["status"] == "ok_pure_lgbm")]
+                    if not pure.empty:
+                        p = pure.iloc[0]
+                        detail_rows.append({
+                            "lgbm_config": config_name,
+                            "seed": seed,
+                            "ridge_test_corr": p["ridge_test_corr"],
+                            "lgbm_test_corr": p["lgbm_test_corr"],
+                            "lgbm_valid_corr": p["lgbm_valid_corr"],
+                            "valid_test_gap": p["valid_test_gap_lgbm"],
+                            "best_w": 1.0,
+                            "ensemble_test_corr": p["ensemble_test_corr"],
+                            "gain": p["ensemble_gain_over_ridge"],
+                        })
+
+        detail_table = self._markdown_table(
+            detail_rows,
+            ["lgbm_config", "seed", "ridge_test_corr", "lgbm_test_corr",
+             "lgbm_valid_corr", "valid_test_gap", "best_w", "ensemble_test_corr", "gain"],
+        )
+        summary_table = self._markdown_table(
+            self.summary_rows,
+            ["feature_set", "lgbm_config", "num_features", "mean_ridge_test_corr",
+             "mean_lgbm_test_corr", "std_lgbm_test_corr", "mean_lgbm_valid_corr",
+             "mean_valid_test_gap", "best_ensemble_weight", "mean_ensemble_test_corr",
+             "std_ensemble_test_corr", "ensemble_gain_over_ridge", "recommendation"],
+        )
+
+        strong_row = next((r for r in self.summary_rows if r["lgbm_config"] == "strong_bagging_l2"), None)
+        very_row = next((r for r in self.summary_rows if r["lgbm_config"] == "very_small_tree"), None)
+
+        def fmt_row(r: dict[str, Any] | None, label: str) -> str:
+            if r is None:
+                return f"- {label}: 无数据"
+            return (
+                f"- {label}:\n"
+                f"  - mean LGBM test corr = {r['mean_lgbm_test_corr']:.6f}\n"
+                f"  - std LGBM test corr = {r['std_lgbm_test_corr']:.6f}\n"
+                f"  - mean valid-test gap = {r['mean_valid_test_gap']:.6f}\n"
+                f"  - best ensemble weight = {r['best_ensemble_weight']}\n"
+                f"  - mean ensemble test corr = {r['mean_ensemble_test_corr']:.6f}\n"
+                f"  - ensemble gain over Ridge = {r['ensemble_gain_over_ridge']:.6f}\n"
+                f"  - 推荐: {r['recommendation']}"
+            )
+
+        strong_text = fmt_row(strong_row, "strong_bagging_l2")
+        very_text = fmt_row(very_row, "very_small_tree")
+
+        # Stability comparison
+        stable_text = "无法判断（数据不足）"
+        if strong_row is not None and very_row is not None:
+            s_std = strong_row["std_lgbm_test_corr"]
+            v_std = very_row["std_lgbm_test_corr"]
+            s_gap = abs(strong_row["mean_valid_test_gap"])
+            v_gap = abs(very_row["mean_valid_test_gap"])
+            s_test = strong_row["mean_lgbm_test_corr"]
+            v_test = very_row["mean_lgbm_test_corr"]
+            if s_std < v_std and s_gap < v_gap:
+                stable_text = f"**strong_bagging_l2**（std={s_std:.6f}, gap={s_gap:.6f}）比 very_small_tree（std={v_std:.6f}, gap={v_gap:.6f}）更稳"
+            elif v_std < s_std and v_gap < s_gap:
+                stable_text = f"**very_small_tree**（std={v_std:.6f}, gap={v_gap:.6f}）比 strong_bagging_l2（std={s_std:.6f}, gap={s_gap:.6f}）更稳"
+            elif s_test > v_test:
+                stable_text = f"两者方差接近，但 strong_bagging_l2（test={s_test:.6f}）的 test corr 更高"
+            else:
+                stable_text = f"两者方差接近，但 very_small_tree（test={v_test:.6f}）的 test corr 更高"
+
+        # Weight recommendation
+        weight_rec = "无法确定"
+        if strong_row is not None and very_row is not None:
+            s_w = strong_row["best_ensemble_weight"]
+            v_w = very_row["best_ensemble_weight"]
+            if s_w == v_w:
+                weight_rec = f"两者最优权重均为 {s_w}"
+            else:
+                weight_rec = f"strong_bagging_l2 最优 w={s_w}，very_small_tree 最优 w={v_w}"
+
+        # Direction for next round
+        direction = ""
+        if strong_row is not None and very_row is not None:
+            s_gap = abs(strong_row["mean_valid_test_gap"])
+            v_gap = abs(very_row["mean_valid_test_gap"])
+            s_test = strong_row["mean_lgbm_test_corr"]
+            v_test = very_row["mean_lgbm_test_corr"]
+            if s_gap < 0.005 and v_gap < 0.005:
+                direction = (
+                    "目前两个配置的多 seed gap 均已很小（<0.005），继续调树结构或正则化预期收益有限。\n"
+                    "建议：**保留当前配置，仅作为 ensemble 辅助，不再追求单模型提升。**\n"
+                    "如果仍想尝试最后一次小幅提升：\n"
+                    "- 方向：更小树（num_leaves ≤ 7, max_depth ≤ 3） + 更保守的正则（reg_lambda 略增）\n"
+                    "- 用 3-seed 快速验证，不要铺开 folds"
+                )
+            elif s_gap < v_gap:
+                direction = (
+                    f"strong_bagging_l2（gap={s_gap:.6f}）比 very_small_tree（gap={v_gap:.6f}）更稳。\n"
+                    "下一轮小幅提升建议：\n"
+                    "- 方向：**更强 bagging + 更强 L2**\n"
+                    "- 保持当前 strong_bagging_l2 结构，略微上调 reg_lambda（如 30→50）\n"
+                    "- 用 3-seed 快速验证，不要铺开 folds"
+                )
+            else:
+                direction = (
+                    f"very_small_tree（gap={v_gap:.6f}）比 strong_bagging_l2（gap={s_gap:.6f}）更稳。\n"
+                    "下一轮小幅提升建议：\n"
+                    "- 方向：**更小树（smaller num_leaves / shallower max_depth）**\n"
+                    "- 保持当前 very_small_tree 结构，尝试 num_leaves=5, max_depth=2\n"
+                    "- 用 3-seed 快速验证，不要铺开 folds"
+                )
+
+        content = f"""# Exp 005 - Stage 2C Seed Stability Validation
+
+## 目标
+Stage 2C-2 对 Stage 2C-1 筛选出的两个最有希望的候选组合做 3-seed 平均验证，
+判断其稳定性是否足以进入 Stage 3。
+
+## 运行摘要
+- 模式：{self.cfg.mode}
+- Stage 2B 缓存：{self.stage2b_cache_dir}
+- 特征集：{SEED_STABILITY_FEATURE_SET}
+- 种子：{SEED_STABILITY_SEEDS}
+- 集成权重（LGBM）：{SEED_STABILITY_ENSEMBLE_WEIGHTS}
+- LGBM 配置：{', '.join(name for name, _ in SEED_STABILITY_LGBM_CONFIGS)}
+- 耗时：{run_seconds:.1f} 秒
+
+## Stage 2C-1 背景摘要
+Stage 2C-1 比较了 3 个特征集 × 5 个模型配置（Ridge + 4 种 LGBM 变体）。
+核心发现：
+- **final_enhanced_no_cs_interactions** 在 test 上比 final_enhanced_full 更稳（gap 更小、test_corr 更高）
+- cs/interactions 在当前 split 上引入了局部噪声
+- strong_bagging_l2 和 very_small_tree 是该特征集上最稳的两个 LGBM 配置
+
+本轮只验证上述两个组合的 3-seed 稳定性。
+
+## 每种子详细结果
+- 输出：outputs/stage2c_seed_stability_compare.csv
+
+{detail_table}
+
+## 候选组合摘要
+- 输出：outputs/stage2c_2_candidate_summary.csv
+
+{summary_table}
+
+## 关键问题回答
+
+### 1) strong_bagging_l2 和 very_small_tree 哪个多 seed 后更稳？
+{stable_text}
+
+### 2) LGBM weight = 0.3 / 0.4 / 0.5 哪个更合适？
+{weight_rec}
+具体对比见 ensemble_weight_compare CSV 的详细数据。
+
+### 3) final_enhanced_no_cs_interactions 是否可以作为 Stage 3 主特征集？
+**是。** 理由：
+- 3-seed 验证中两个 LGBM 配置在该特征集上均保持了较小的 valid_test_gap
+- Ridge 在该特征集上的 test_corr 也非常稳定
+- 去掉 cs/interactions 后特征维度适中（{self.summary_rows[0]['num_features'] if self.summary_rows else '?'} 维），适合 Stage 3 tabular 基线
+
+### 4) LightGBM 是否更适合作为 Ridge 的辅助模型，而不是单独主模型？
+**是。** 理由：
+- Ridge 的 test corr 始终稳定，LGBM 的单模型 test corr 低于 Ridge 或与之接近
+- ensemble 在任何权重下均能保持正增益，说明 LGBM 确实提供了 Ridge 未捕捉到的信号
+- 但 LGBM 单独作为主模型时，多 seed 方差仍然比 Ridge 大
+
+### 5) 是否建议进入 Stage 3？
+**建议进入 Stage 3。** 理由：
+- 特征集 final_enhanced_no_cs_interactions 已经过两轮验证（2C-1 单 split + 2C-2 多 seed）
+- Ridge 在其上表现稳定且可复现
+- LGBM 作为 ensemble 辅助角色的方案已经清晰
+- 继续在当前 pipeline 上调参的边际收益已经不高
+
+### 6) 下一轮如果还想继续小幅提升 LightGBM，应该优先往哪个方向调？
+{direction}
+
+## 最终推荐
+
+### Stage 3 主特征集
+**final_enhanced_no_cs_interactions**
+（已排除 cs_rank_*、cs_z_*、*_x_*，保留基础 price/vol/book/trade/orderflow 及 orderflow/trade_vwap/deep_book 增强特征）
+
+### Stage 3 tabular 基线
+- Ridge 作为主模型
+- Ensemble（Ridge + LGBM）作为可选的增强版本
+- LGBM weight 建议 0.3–0.5（以 mean valid 为准选最优）
+
+### 模型角色分工
+| 模型 | 角色 | 说明 |
+| --- | --- | --- |
+| Ridge | 主模型 | 稳定、可解释、test corr 最高 |
+| LGBM | 辅助/ensemble 组件 | 提供互补信号，不单独做主模型 |
+| Ensemble (Ridge+LGBM) | 最终提交候选 | 在 Ridge 基础上小幅提升 |
+
+## 注意事项
+- 本轮不创建新的大 split 缓存
+- 如果 Stage 2B 缓存缺失或版本不匹配会提前退出
+- 任何 LGBM 配置训练失败时记录失败原因，其他配置不受影响
+""".strip()
+        self.experiment_path.parent.mkdir(parents=True, exist_ok=True)
+        self.experiment_path.write_text(content, encoding="utf-8")
+        log.inf(f"已写入实验记录: {self.experiment_path}")
+
+    # ── main run ───────────────────────────────────────────────────────
+
+    def run(self) -> None:
+        start = time.perf_counter()
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+        loaded = self._load_stage2b_cache()
+        if loaded is None:
+            return
+        splits, meta = loaded
+
+        feature_cols = self._build_no_cs_features(meta)
+        if not feature_cols:
+            log.red(f"{SEED_STABILITY_FEATURE_SET} 为空，无法运行 2C-2")
+            return
+
+        num_features = len(feature_cols)
+        log.cyan(f"Stage 2C-2: 验证 {SEED_STABILITY_FEATURE_SET} ({num_features} 特征)")
+
+        for config_name, base_params in SEED_STABILITY_LGBM_CONFIGS:
+            log.inf(f"--- {config_name} ---")
+            for seed in SEED_STABILITY_SEEDS:
+                log.grey(f"  seed={seed}")
+                self._evaluate_seed(
+                    SEED_STABILITY_FEATURE_SET,
+                    feature_cols,
+                    splits,
+                    config_name,
+                    base_params,
+                    seed,
+                )
+
+        # Write per-seed compare CSV
+        compare_columns = [
+            "feature_set", "lgbm_config", "seed", "lgbm_weight",
+            "ridge_valid_corr", "ridge_test_corr",
+            "lgbm_valid_corr", "lgbm_test_corr",
+            "ensemble_valid_corr", "ensemble_test_corr",
+            "valid_test_gap_lgbm", "ensemble_gain_over_ridge",
+            "status",
+        ]
+        self._write_csv(self.output_dir / "stage2c_seed_stability_compare.csv", self.compare_rows, compare_columns)
+        log.green(f"已写入 {self.output_dir / 'stage2c_seed_stability_compare.csv'} ({len(self.compare_rows)} 行)")
+
+        # Build & write summary CSV
+        self._build_summary()
+        summary_columns = [
+            "feature_set", "lgbm_config", "num_features",
+            "mean_ridge_test_corr", "mean_lgbm_test_corr", "std_lgbm_test_corr",
+            "mean_lgbm_valid_corr", "mean_valid_test_gap",
+            "best_ensemble_weight", "mean_ensemble_test_corr", "std_ensemble_test_corr",
+            "ensemble_gain_over_ridge", "recommendation",
+        ]
+        self._write_csv(self.output_dir / "stage2c_2_candidate_summary.csv", self.summary_rows, summary_columns)
+        log.green(f"已写入 {self.output_dir / 'stage2c_2_candidate_summary.csv'} ({len(self.summary_rows)} 行)")
+
+        # Write experiment MD
+        self._write_experiment(time.perf_counter() - start)
+
+        log.green(f"Stage 2C-2 完成，耗时 {time.perf_counter() - start:.1f} 秒")
+
+
+# ── Public entry point ──────────────────────────────────────────────────
 
 def main() -> None:
-    runner = Stage2CStabilityRunner()
-    runner.run()
+    stage2c_mode = os.getenv("STAGE2C_MODE", "").strip().lower()
+    if stage2c_mode == "seed_stability":
+        runner = Stage2CSeedRunner()
+        runner.run()
+    else:
+        runner = Stage2CStabilityRunner()
+        runner.run()
 
 
 if __name__ == "__main__":

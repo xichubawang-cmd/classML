@@ -37,7 +37,11 @@ python meow.py
 ### 备注
 
 - 文档与实验记录会持续更新。
-- 如需新增阶段二内容，请先保持阶段一结果可复现。
+- 系统默认实验模式为 `full-lite`，如需切回 quick 模式测试可设 `MEOW_MODE=quick`。
+- 推荐使用 `pytorch_env` 环境运行（含 lightgbm），通过以下 PowerShell 命令激活：
+  ```powershell
+  $env:MEOW_STAGE="stage2c"; $env:MEOW_MODE="full-lite"; $env:PYTHONPATH="$PWD"; F:\anaconda3\envs\pytorch_env\python.exe meow.py
+  ```
 
 ## 第一阶段：Core Feature Pipeline
 
@@ -63,11 +67,159 @@ python meow.py
 - 第一阶段中间记录：`temp_plan/07_copilot_review_round1.md`、`temp_plan/08_full_mode_feasibility.md`。
 - 实验记录：`experiments/exp001_core_feature_pipeline.md`（第一轮）。
 
-## 第二阶段：Feature Validation（Stage‑2A）
+## 第二阶段：特征验证、精炼与稳定化（Stage 2A → 2B → 2C）
 
-- 当前进展：已实现 Stage‑2A 分析脚本（`src/stage2_validation.py`），用于复用已生成的特征表并做模型诊断与敏感性分析。
-- 主要工作：生成 prediction diagnostics、ensemble 权重扫描、LightGBM 参数扫描、Ridge 特征组消融、以及 LightGBM 特征重要性导出。
-- 缓存机制：Stage‑2A 会把一次性生成的特征表写入 `cache/stage2a/<mode>/`（`train.pkl`/`valid.pkl`/`test.pkl`/`feature_cols.json`），后续分析与轻量的 IC/ICIR 检查可复用该缓存而不重算特征。
-- 输出位置：所有 CSV 输出写入 `outputs/`（如 `prediction_diagnostics.csv`、`ensemble_weight_scan.csv`、`lgbm_param_scan.csv`、`feature_group_ablation.csv`、`feature_importance_lgbm_*.csv`），实验记录写入 `experiments/exp002_feature_validation.md`。
-- 运行说明：推荐在包含 `lightgbm` 的环境（例如 `pytorch_env`）下运行，设置环境变量 `MEOW_STAGE=stage2a` 和合适的 `MEOW_MODE`（`quick|full-lite|full`）。
+### 一句话总结
+
+> 在不盲目堆特征、不引入深度模型的前提下，完成特征验证→定向增强→LightGBM 稳定化全流程，最终收口出可进入 Stage 3 的**主特征集 `final_enhanced_no_cs_interactions`** 与**主模型方案（Ridge + LightGBM ensemble）**。
+
+### 阶段二总结果
+
+完整的阶段二总结文档（含所有结论、证据链、推荐方案）见：
+
+**`docs/versions/v2_stage2_full_summary.md`**
+
+以下为各子阶段摘要。
+
+---
+
+### Stage 2A：特征验证与模型诊断
+
+**目的**：在 Stage 1 产出的 features-v1 上做诊断，搞清 Ridge 为什么比 LightGBM 稳、哪些特征组真正有效。
+
+**核心做法**：预测分布诊断、ensemble 权重扫描、LightGBM 参数组对比、Ridge 特征组消融（price/vol → +book → +trade → +orderflow）、LightGBM 特征重要性。
+
+**关键结论**：
+- Rolling/ewm 并非越多越好；`all_without_rolling_ewm` 往往优于 `all_features`。
+- Order flow（add/cxl）是最值得强化的方向。
+- Ensemble 权重偏 Ridge，LGBM 更像少量非线性补充。
+
+**运行**：`MEOW_STAGE=stage2a`
+
+**相关文件**：
+- 实验记录：`experiments/stage_2/exp002_feature_validation.md`
+- 输出（不进 Git）：`outputs/prediction_diagnostics.csv`、`outputs/ensemble_weight_scan.csv`、`outputs/lgbm_param_scan.csv`、`outputs/feature_group_ablation.csv`、`outputs/feature_importance_lgbm_*.csv`
+- 实现：`src/stage2_validation.py`
+
+---
+
+### Stage 2A.5：Core IC/ICIR 检查
+
+**目的**：进入 2B 前用轻量 IC/ICIR 验证核心方向特征在不同日期上的相关性是否稳定。
+
+**关键结论**：Order flow 特征最稳；trade 特征信号有但稳定性弱一些；rolling/ewm 部分不稳，支持"收缩 rolling/ewm"策略。
+
+**运行**：`MEOW_STAGE=stage2_icir`
+
+**相关文件**：
+- 实验记录：`experiments/stage_2/exp002b_core_icir.md`
+- 输出（不进 Git）：`outputs/feature_icir_core.csv`
+- 实现：`src/stage2_core_icir.py`
+
+---
+
+### Stage 2B：模型感知的特征精炼与定向增强
+
+**目的**：在 2A 诊断基础上做"收缩 + 增强"——先收缩到稳定的核心特征集，再按优先级注入 orderflow / trade-VWAP / deep-book 增强特征。
+
+**关键结论**：
+- `core_orderflow_plus_cross` valid 更强，但 `core_orderflow` test 更稳——cs/interactions 存在局部噪声。
+- 增强特征（orderflow → trade-VWAP → deep-book）逐层加入后 Ridge 与 ensemble 稳步上升。
+- LightGBM 单模型 test 仍落后 Ridge。
+
+**运行**：
+```powershell
+$env:MEOW_STAGE="stage2b"; $env:MEOW_MODE="full-lite"; F:\anaconda3\envs\pytorch_env\python.exe meow.py
+```
+
+**相关文件**：
+- 实验记录：`experiments/stage_2/exp003_stage2b_feature_refinement.md`
+- 方案与实现 notes：`temp_plan/14_stage2b_v1_5_feature_refinement_plan.md`、`temp_plan/15_stage2b_implementation_notes.md`、`temp_plan/16_stage2b_summary.md`
+- 输出（不进 Git）：`outputs/stage2b_feature_config_compare.csv`、`outputs/stage2b_enhancement_compare.csv`、`outputs/stable_tabular_features_v2_candidate.json`、`outputs/sequence_base_features_v2_candidate.json`
+- 实现：`src/stage2b_feature_refinement.py`
+
+---
+
+### Stage 2C-1：LightGBM 稳定化快速筛选
+
+**目的**：不再堆特征，而是用 3 个特征集 × 4 个 LGBM 配置做快速筛选，判断 LGBM 的问题出在模型灵活性还是特征结构。
+
+**关键结论**：
+- `core_orderflow` 比 `final_enhanced_full` 更稳；`final_enhanced_no_cs_interactions` 去掉 cs/interactions 后进一步改善 test。
+- 保守 LGBM 配置（`very_small_tree`、`strong_bagging_l2`、`huber_small`）在 `final_enhanced_no_cs_interactions` 上 gap 均缩小到 <0.005。
+- Ensemble 权重在 test 上真实优于 Ridge（gain 为正），不是"只涨 valid 的假提升"。
+
+**运行**：
+```powershell
+$env:MEOW_STAGE="stage2c"; $env:MEOW_MODE="full-lite"; F:\anaconda3\envs\pytorch_env\python.exe meow.py
+```
+（默认行为，无需额外环境变量）
+
+**相关文件**：
+- 实验记录：`experiments/stage_2/exp004_stage2c_lgbm_stability.md`
+- 输出（不进 Git）：`outputs/stage2c_lgbm_stability_compare.csv`、`outputs/stage2c_ensemble_weight_compare.csv`、`outputs/stage2c_feature_set_ablation.csv`
+
+---
+
+### Stage 2C-2：3-Seed 稳定性验证（最终收口）
+
+**目的**：对 2C-1 选出的两个最佳组合（`final_enhanced_no_cs_interactions` + `very_small_tree` / `strong_bagging_l2`）做 3-seed 平均验证，确认稳定性。
+
+**验证设定**：
+- 种子：11、22、33
+- 集成权重：0.3 / 0.4 / 0.5
+
+**核心结论**：
+
+| 配置 | mean LGBM test corr | std LGBM test corr | mean gap | best ensemble w | mean ensemble test corr | ensemble gain |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| very_small_tree | 0.0516 | 0.0010 | 0.0031 | 0.5 | 0.0602 | +0.0052 |
+| strong_bagging_l2 | 0.0495 | **0.0006** | **0.0037** | 0.4 | **0.0604** | **+0.0054** |
+
+- **strong_bagging_l2 seed 方差更低**（std=0.0006），ensemble gain 更稳，推荐为主配置。
+- 两者 gap 均 <0.005，继续调树结构或正则化预期收益有限。
+- **建议进入 Stage 3**。
+
+**运行**：
+```powershell
+$env:MEOW_STAGE="stage2c"; $env:STAGE2C_MODE="seed_stability"; $env:MEOW_MODE="full-lite"; F:\anaconda3\envs\pytorch_env\python.exe meow.py
+```
+
+**相关文件**：
+- 实验记录：`experiments/stage_2/exp005_stage2c_seed_stability.md`
+- 输出（不进 Git）：`outputs/stage2c_seed_stability_compare.csv`、`outputs/stage2c_2_candidate_summary.csv`
+- 实现：`src/stage2c_lgbm_stability.py`（`STAGE2C_MODE=seed_stability` 分支）
+
+---
+
+### 阶段二最终推荐（进入 Stage 3）
+
+| 维度 | 推荐方案 |
+| --- | --- |
+| 主特征集 | `final_enhanced_no_cs_interactions`（63 维，排除 cs_rank/cs_z/\*_x_\*） |
+| 主模型 | Ridge（稳定、可解释、test corr 最高） |
+| 非线性辅助 | LightGBM strong_bagging_l2（seed 方差低，ensemble 增益稳定） |
+| 最终提交候选 | Ridge + LGBM ensemble（LGBM 权重 ~0.4） |
+| 备选对照 | very_small_tree 作为"略高单模型 test corr"的对照配置 |
+
+---
+
+### 阶段二的文档结构说明
+
+整个阶段二产生的多种文档分布在以下目录，各自用途如下：
+
+| 目录 | 内容 |
+| --- | --- |
+| `docs/versions/v2_stage2_full_summary.md` | **阶段总结果**：完整沉淀，包含所有结论、证据链、推荐方案与复现路径。团队同步与报告沉淀的首选入口。 |
+| `experiments/stage_2/` | **实验记录**：每次运行的详细记录，含完整的数据表、参数配置、问题回答。按 `exp002`–`exp005` 命名。 |
+| `temp_plan/` | **中间方案与总结**：规划草稿、实现笔记、阶段性小结。例如 `14_stage2b_...plan.md`、`15_stage2b_...notes.md`、`16_stage2b_summary.md`、`17_stage2c_...plan.md` 等。这些不是最终结论，但包含大量实现细节和思考过程。 |
+| `src/stage2_*.py` | 各阶段的实现入口，按 `MEOW_STAGE` 路由。 |
+| `outputs/` | CSV/JSON 输出（不进 Git）。 |
+
+建议阅读顺序（快速了解阶段二全貌）：
+1. `docs/versions/v2_stage2_full_summary.md`（总览）
+2. `experiments/stage_2/exp002_feature_validation.md`（2A 诊断）
+3. `experiments/stage_2/exp003_stage2b_feature_refinement.md`（2B 精炼）
+4. `experiments/stage_2/exp004_stage2c_lgbm_stability.md`（2C-1 筛选）
+5. `experiments/stage_2/exp005_stage2c_seed_stability.md`（2C-2 最终验证）
 
