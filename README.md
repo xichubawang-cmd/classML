@@ -2,6 +2,8 @@
 
 模式识别与机器学习大作业。目标是构建分钟级股价收益预测 pipeline（目标变量 `fret12`）。
 
+> 📖 **项目交接与队友任务分配**：完整的项目进度总览、已确定结论、队友任务分工（full-lowmem / 三模型融合 / LSTM / 报告整理）详见 **`follow.md`**。
+
 ## 全局说明
 
 ### 方案
@@ -222,4 +224,58 @@ $env:MEOW_STAGE="stage2c"; $env:STAGE2C_MODE="seed_stability"; $env:MEOW_MODE="f
 3. `experiments/stage_2/exp003_stage2b_feature_refinement.md`（2B 精炼）
 4. `experiments/stage_2/exp004_stage2c_lgbm_stability.md`（2C-1 筛选）
 5. `experiments/stage_2/exp005_stage2c_seed_stability.md`（2C-2 最终验证）
+
+---
+
+## 第三阶段：模型探索与扩展（Stage 3A）
+
+### Stage 3A：MLP Tabular Model & Ensemble
+
+**目的**：在保持 `final_enhanced_no_cs_interactions` 特征集不变的前提下，验证 MLP（表格神经网络）是否能作为单模型接近 Ridge，或在 ensemble 层面补充 Ridge + LightGBM。
+
+**实验设计**：
+- 3 种架构：`mlp_small`（128+64）、`mlp_medium`（256+128+64）、`mlp_residual`（残差块×2）
+- 2 种 loss：MSE、Huber
+- 3 个种子：11、22、33
+- 训练参数：batch_size=4096、max_epochs=80、early stopping patience=8、AdamW
+- 预处理：train-only median fill + StandardScaler
+- 融合策略：两层融合（base+MLP 固定权重）+ 三模型权重扫描（Ridge/LGBM/MLP）
+
+**关键结论**：
+
+| 问题 | 结论 |
+|------|------|
+| MLP 单模型 vs Ridge | **接近**（test corr 0.05356 vs 0.05499） |
+| MLP 单模型 vs LightGBM | **超过**（0.05356 vs 0.05013） |
+| Huber vs MSE | **Huber 更稳** |
+| 最优架构 | **mlp_medium** |
+| 多 seed 平均 | **有提升**（0.05356 → 0.06107） |
+| 两层融合（base+MLP） | 无提升（预测高度相关） |
+| 三模型权重扫描（Ridge/LGBM/MLP） | **有提升**（最高 test corr **0.06337**，超过 base ensemble 0.06082） |
+
+**最终定位**：暂不直接推荐 MLP 单模型作为主模型，但 MLP 可以作为三模型 ensemble（Ridge + LightGBM + MLP）的候选组件继续验证。
+
+**运行**：
+```powershell
+$env:MEOW_STAGE="stage3_mlp"; $env:MEOW_MODE="full-lite"; F:\anaconda3\envs\pytorch_env\python.exe meow.py
+```
+
+**相关文件**：
+- 实验记录：`experiments/stage_3/exp006_stage3a_mlp_baseline.md`
+- 计划：`temp_plan/19_stage3a_mlp_plan.md`
+- 输出（不进 Git）：`outputs/stage3a_mlp_model_compare.csv`、`outputs/stage3a_mlp_predictions.csv`、`outputs/stage3a_mlp_seed_ensemble_compare.csv`、`outputs/stage3a_three_model_ensemble_compare.csv`
+- 实现：`src/stage3_mlp.py`
+
+---
+
+## 后续工作
+
+项目当前已完成主要特征筛选与稳定模型基线构建。后续可从以下方向继续推进（详见 `follow.md`）：
+
+1. **full-lowmem 验证**（第一优先级）—— 在更多日期上验证最终方案稳定性
+2. **三模型融合稳定性验证**（第二优先级）—— 确认 MLP 在 Ridge+LGBM+MLP 中是否稳定有效
+3. **最终报告整理**（第三优先级）—— 整理完整故事线
+4. **LSTM/GRU 序列模型探索**（可选）—— 创新性探索
+
+> 💡 **关于 cache 与 outputs**：`cache/`（特征表缓存）和 `outputs/`（实验输出）是机器产物，体积较大未上传 GitHub。如需已有缓存或输出文件，请直接联系项目负责人获取压缩包。
 
