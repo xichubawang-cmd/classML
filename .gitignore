@@ -232,4 +232,10 @@ rubbish/
 *.npz
 *.pt
 *.pth
-*.ckpt
+*.ckptcache_stage2b.tar.gz
+catboost_info/
+cache/
+outputs/
+*.pkl
+__pycache__/
+*.pyc
