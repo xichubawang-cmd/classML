@@ -12,6 +12,8 @@ from src.stage3_mlp import main as stage3_mlp_main
 from src.stage3_gated_mlp import main as stage3_gated_mlp_main
 from src.stage3_dcn import main as stage3_dcn_main
 from src.stage3_final_4model import main as stage3_final_4model_main
+from src.stage3_train_all import main as stage3_train_all_main
+from src.stage3_fusion_lite import main as stage3_fusion_lite_main
 
 
 def main() -> None:
@@ -48,6 +50,12 @@ def main() -> None:
         return
     if stage == "stage3_final_4model":
         stage3_final_4model_main()
+        return
+    if stage == "stage3_train_all":
+        stage3_train_all_main()
+        return
+    if stage == "stage3_fusion_lite":
+        stage3_fusion_lite_main()
         return
 
     # Default: Stage 1
