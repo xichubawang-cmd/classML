@@ -8,9 +8,9 @@
 
 ## Runtime
 - mode: full-lite
-- stage2b_cache_used: True
-- stage2a_cache_dir: G:\claude-code-workspace\MLall\classML\cache\stage2a\full-lite
-- stage2b_cache_dir: G:\claude-code-workspace\MLall\classML\cache\stage2b\full-lite
+- stage2b_cache_used: False
+- stage2a_cache_dir: C:\Users\34566\Desktop\MachineLearningWork\大作业\classML\cache\stage2a\full-lite
+- stage2b_cache_dir: C:\Users\34566\Desktop\MachineLearningWork\大作业\classML\cache\stage2b\full-lite
 - cache_limited_run: False
 
 ## Best Config
